@@ -1,8 +1,6 @@
 import Foundation
 
-// MARK: - DeepSeek API Response Models
-
-private struct DeepSeekChatResponse: Decodable {
+private struct NoteChatResponse: Decodable {
     let choices: [Choice]?
     let error: APIError?
 
@@ -21,26 +19,24 @@ private struct DeepSeekChatResponse: Decodable {
 
 // MARK: - Provider
 
-struct DeepSeekAIProvider: AIProvider {
+struct RemoteNoteAIProvider: AIProvider {
+    let service: AIService
     let apiKey: String
     let model: String
     let httpClient: HTTPRequestClient
 
-    init(apiKey: String,
-         model: String = "deepseek-v4-flash",
+    init(service: AIService,
+         apiKey: String,
+         model: String,
          httpClient: HTTPRequestClient = HTTPRequestClient()) {
+        self.service = service
         self.apiKey = apiKey
         self.model = model
         self.httpClient = httpClient
     }
 
-    var name: String {
-        switch model {
-        case "deepseek-v4-pro": "DeepSeek V4 Pro"
-        default: "DeepSeek V4 Flash"
-        }
-    }
-    var requiresNetwork: Bool { true }
+    var name: String { service.modelName(model) }
+    var networkHost: String? { service.host }
 
     func answer(question: String, context: [NoteExcerpt]) async throws -> GroundedAnswer {
         guard !context.isEmpty else {
@@ -51,26 +47,29 @@ struct DeepSeekAIProvider: AIProvider {
         }
 
         let sources = context.map(\.result)
-        let systemPrompt = Self.systemPrompt
-        let userMessage = Self.buildUserMessage(question: question, excerpts: context)
+        let messages = [
+            ["role": "system", "content": Self.systemPrompt],
+            ["role": "user", "content": Self.buildUserMessage(question: question, excerpts: context)]
+        ]
+        if service == .grok {
+            let client = GrokResponsesClient(apiKey: apiKey, model: model, httpClient: httpClient)
+            let response = try await client.respond(input: messages)
+            guard !response.text.isEmpty else { throw RemoteAIError.emptyContent(.grok) }
+            return GroundedAnswer(text: response.text, sources: sources)
+        }
 
         let body: [String: Any] = [
             "model": model,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": userMessage]
-            ],
+            "messages": messages,
             "temperature": 0.3,
             "thinking": ["type": "disabled"],
             "max_tokens": 2048,
             "stream": false
         ]
 
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
-            throw DeepSeekError.invalidRequestBody
-        }
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
 
-        var request = URLRequest(url: URL(string: "https://api.deepseek.com/v1/chat/completions")!)
+        var request = URLRequest(url: service.completionsURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -79,25 +78,18 @@ struct DeepSeekAIProvider: AIProvider {
 
         let response = try await httpClient.send(request)
 
+        let decoded = try? JSONDecoder().decode(NoteChatResponse.self, from: Data(response.body.utf8))
+        if let apiError = decoded?.error {
+            throw RemoteAIError.apiError(service, response.statusCode, apiError.message)
+        }
         guard (200...299).contains(response.statusCode) else {
-            if let error = parseError(from: response.body) {
-                throw DeepSeekError.apiError(response.statusCode, error)
-            }
-            throw DeepSeekError.httpError(response.statusCode)
+            throw RemoteAIError.httpError(service, response.statusCode)
         }
-
-        guard let data = response.body.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(DeepSeekChatResponse.self, from: data) else {
-            throw DeepSeekError.unexpectedResponse
-        }
-
-        if let apiError = decoded.error {
-            throw DeepSeekError.apiError(response.statusCode, apiError.message)
-        }
+        guard let decoded else { throw RemoteAIError.unexpectedResponse(service) }
 
         guard let text = decoded.choices?.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else {
-            throw DeepSeekError.emptyContent
+            throw RemoteAIError.emptyContent(service)
         }
 
         return GroundedAnswer(text: text, sources: sources)
@@ -131,38 +123,24 @@ struct DeepSeekAIProvider: AIProvider {
             """
     }
 
-    // MARK: - Error Parsing
-
-    private func parseError(from body: String) -> String? {
-        guard let data = body.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(DeepSeekChatResponse.self, from: data) else {
-            return nil
-        }
-        return decoded.error?.message
-    }
 }
 
-// MARK: - Error Types
-
-enum DeepSeekError: LocalizedError {
-    case invalidRequestBody
-    case httpError(Int)
-    case apiError(Int, String)
-    case unexpectedResponse
-    case emptyContent
+enum RemoteAIError: LocalizedError {
+    case httpError(AIService, Int)
+    case apiError(AIService, Int, String)
+    case unexpectedResponse(AIService)
+    case emptyContent(AIService)
 
     var errorDescription: String? {
         switch self {
-        case .invalidRequestBody:
-            "无法构造 API 请求体"
-        case .httpError(let code):
-            "服务器返回错误（HTTP \(code)），请稍后重试"
-        case .apiError(let code, let message):
-            code == 401 ? "API Key 无效，请在设置中检查" : "DeepSeek API 错误：\(message)"
-        case .unexpectedResponse:
-            "无法解析 DeepSeek 响应，请稍后重试"
-        case .emptyContent:
-            "DeepSeek 返回了空的回答内容"
+        case .httpError(let service, let code):
+            code == 401 ? "\(service.name) API Key 无效，请在设置中检查" : "\(service.name) 返回 HTTP \(code)，请稍后重试"
+        case .apiError(let service, let code, let message):
+            code == 401 ? "\(service.name) API Key 无效，请在设置中检查" : "\(service.name) API 错误：\(message)"
+        case .unexpectedResponse(let service):
+            "无法解析 \(service.name) 响应，请稍后重试"
+        case .emptyContent(let service):
+            "\(service.name) 返回了空的回答内容"
         }
     }
 }

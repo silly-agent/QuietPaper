@@ -1,41 +1,64 @@
 import Foundation
 import Security
 
-/// DeepSeek API Key 本地存储；兼容从旧版 macOS Keychain 一次性迁移。
+/// Grok 使用 macOS 钥匙串，DeepSeek 沿用已有的本地缓存和迁移路径。
 struct KeychainStore: Sendable {
-    private let service = "com.quietpaper.deepseek"
-    private let account = "deepseek_api_key"
+    var service: AIService = .deepSeek
     private let localDefaultsKey = "deepseek_api_key_local"
 
-    /// 本地测试工具优先保存在应用设置中，避免每次调用 AI 都触发钥匙串授权。
     func set(value: String) throws {
-        guard value.data(using: .utf8) != nil else { throw KeychainError.invalidData }
-        UserDefaults.standard.set(value, forKey: localDefaultsKey)
+        guard let data = value.data(using: .utf8) else { throw KeychainError.invalidData }
+        if service == .deepSeek {
+            UserDefaults.standard.set(value, forKey: localDefaultsKey)
+            return
+        }
+
+        let attributes = [kSecValueData: data] as CFDictionary
+        let status = SecItemUpdate(query as CFDictionary, attributes)
+        if status == errSecItemNotFound {
+            var item = query
+            item[kSecValueData] = data
+            let addStatus = SecItemAdd(item as CFDictionary, nil)
+            guard addStatus == errSecSuccess else { throw KeychainError.unexpectedStatus(addStatus) }
+        } else if status != errSecSuccess {
+            throw KeychainError.unexpectedStatus(status)
+        }
     }
 
-    /// 首次升级时从旧钥匙串迁移一次；之后只读本地缓存，不再重复弹出授权。
     func get() -> String? {
-        if let cached = UserDefaults.standard.string(forKey: localDefaultsKey), !cached.isEmpty {
+        if service == .deepSeek,
+           let cached = UserDefaults.standard.string(forKey: localDefaultsKey), !cached.isEmpty {
             return cached
         }
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account,
-            kSecReturnData: true,
-            kSecMatchLimit: kSecMatchLimitOne
-        ]
+        var query = query
+        query[kSecReturnData] = true
+        query[kSecMatchLimit] = kSecMatchLimitOne
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data else { return nil }
         guard let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
-        UserDefaults.standard.set(value, forKey: localDefaultsKey)
+        if service == .deepSeek { UserDefaults.standard.set(value, forKey: localDefaultsKey) }
         return value
     }
 
     /// 清除本地缓存。旧钥匙串项目保留，便于旧版本继续使用。
     func delete() throws {
-        UserDefaults.standard.removeObject(forKey: localDefaultsKey)
+        if service == .deepSeek {
+            UserDefaults.standard.removeObject(forKey: localDefaultsKey)
+        } else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw KeychainError.unexpectedStatus(status)
+            }
+        }
+    }
+
+    private var query: [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service == .grok ? "com.quietpaper.grok" : "com.quietpaper.deepseek",
+            kSecAttrAccount: service == .grok ? "xai_api_key" : "deepseek_api_key"
+        ]
     }
 }
 

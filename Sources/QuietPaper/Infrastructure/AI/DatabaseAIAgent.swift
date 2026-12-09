@@ -16,7 +16,7 @@ struct DatabaseAgentReply: Sendable {
     let context: DatabaseAgentContext?
 }
 
-private struct DeepSeekToolResponse: Decodable {
+private struct DatabaseToolResponse: Decodable {
     let choices: [Choice]?
     let error: APIError?
 
@@ -56,26 +56,50 @@ private struct DatabaseToolArguments: Decodable {
     let explanation: String?
 }
 
-struct DeepSeekDatabaseAgent: Sendable {
+private struct DatabaseToolTurn {
+    let message: DatabaseToolResponse.Message
+    let grokOutput: [[String: Any]]?
+
+    func context(messages: [[String: Any]], call: DatabaseToolResponse.ToolCall) throws -> DatabaseAgentContext {
+        var history = messages
+        if let grokOutput {
+            history.append(contentsOf: grokOutput)
+        } else {
+            var assistant: [String: Any] = [
+                "role": message.role,
+                "content": message.content ?? "",
+                "tool_calls": [[
+                    "id": call.id,
+                    "type": call.type,
+                    "function": ["name": call.function.name, "arguments": call.function.arguments]
+                ]]
+            ]
+            if let reasoning = message.reasoningContent { assistant["reasoning_content"] = reasoning }
+            history.append(assistant)
+        }
+        return DatabaseAgentContext(messagesJSON: try JSONSerialization.data(withJSONObject: history), toolCallID: call.id)
+    }
+}
+
+struct DatabaseAIAgent: Sendable {
+    let service: AIService
     let apiKey: String
     let model: String
     let httpClient: HTTPRequestClient
 
-    init(apiKey: String, model: String = "deepseek-v4-flash", httpClient: HTTPRequestClient = HTTPRequestClient()) {
+    init(service: AIService, apiKey: String, model: String, httpClient: HTTPRequestClient = HTTPRequestClient()) {
+        self.service = service
         self.apiKey = apiKey
-        self.model = Self.currentModel(model)
+        self.model = model
         self.httpClient = httpClient
     }
 
     static func configured() throws -> Self {
-        let environmentKey = ProcessInfo.processInfo.environment["DEEPSEEK_API_KEY"]
-        guard let key = [environmentKey, KeychainStore().get()]
-            .compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) else {
+        let service = AIService.selected
+        guard let key = service.apiKey else {
             throw DatabaseConnectionError.missingAPIKey
         }
-        let storedModel = UserDefaults.standard.string(forKey: "deepseek_model") ?? "deepseek-v4-flash"
-        return Self(apiKey: key, model: storedModel)
+        return Self(service: service, apiKey: key, model: service.storedModel)
     }
 
     func plan(
@@ -115,8 +139,8 @@ struct DeepSeekDatabaseAgent: Sendable {
                 """
         ])
 
-        let response = try await request(messages: messages, includeTools: true)
-        guard let message = response.choices?.first?.message else { throw DatabaseConnectionError.unexpectedResponse }
+        let turn = try await request(messages: messages)
+        let message = turn.message
         guard let toolCall = message.toolCalls?.first else {
             return DatabaseAgentPlan(
                 content: message.content?.nonEmpty ?? "我需要更多信息才能生成数据库命令。",
@@ -133,24 +157,12 @@ struct DeepSeekDatabaseAgent: Sendable {
             throw DatabaseConnectionError.unexpectedResponse
         }
 
-        var assistant: [String: Any] = [
-            "role": message.role,
-            "content": message.content ?? "",
-            "tool_calls": [[
-                "id": toolCall.id,
-                "type": toolCall.type,
-                "function": ["name": toolCall.function.name, "arguments": toolCall.function.arguments]
-            ]]
-        ]
-        if let reasoning = message.reasoningContent { assistant["reasoning_content"] = reasoning }
-        messages.append(assistant)
-        let contextData = try JSONSerialization.data(withJSONObject: messages)
         return DatabaseAgentPlan(
             content: message.content ?? "",
             reasoning: Self.cleanedReasoning(message.reasoningContent),
             command: arguments.command.trimmingCharacters(in: .whitespacesAndNewlines),
             explanation: arguments.explanation?.nonEmpty ?? "执行 AI 生成的数据库命令",
-            context: DatabaseAgentContext(messagesJSON: contextData, toolCallID: toolCall.id)
+            context: try turn.context(messages: messages, call: toolCall)
         )
     }
 
@@ -158,13 +170,21 @@ struct DeepSeekDatabaseAgent: Sendable {
         guard var messages = try JSONSerialization.jsonObject(with: context.messagesJSON) as? [[String: Any]] else {
             throw DatabaseConnectionError.unexpectedResponse
         }
-        messages.append([
-            "role": "tool",
-            "tool_call_id": context.toolCallID,
-            "content": result.compactToolDescription
-        ])
-        let response = try await request(messages: messages, includeTools: true)
-        guard let message = response.choices?.first?.message else { throw DatabaseConnectionError.unexpectedResponse }
+        if service == .grok {
+            messages.append([
+                "type": "function_call_output",
+                "call_id": context.toolCallID,
+                "output": result.compactToolDescription
+            ])
+        } else {
+            messages.append([
+                "role": "tool",
+                "tool_call_id": context.toolCallID,
+                "content": result.compactToolDescription
+            ])
+        }
+        let turn = try await request(messages: messages)
+        let message = turn.message
         if let toolCall = message.toolCalls?.first {
             guard toolCall.function.name == "execute_database_command",
                   let argumentData = toolCall.function.arguments.data(using: .utf8),
@@ -172,24 +192,12 @@ struct DeepSeekDatabaseAgent: Sendable {
                   !arguments.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw DatabaseConnectionError.unexpectedResponse
             }
-            var assistant: [String: Any] = [
-                "role": message.role,
-                "content": message.content ?? "",
-                "tool_calls": [[
-                    "id": toolCall.id,
-                    "type": toolCall.type,
-                    "function": ["name": toolCall.function.name, "arguments": toolCall.function.arguments]
-                ]]
-            ]
-            if let reasoning = message.reasoningContent { assistant["reasoning_content"] = reasoning }
-            messages.append(assistant)
-            let contextData = try JSONSerialization.data(withJSONObject: messages)
             return DatabaseAgentReply(
                 content: Self.cleanedUserFacingText(message.content) ?? "",
                 reasoning: Self.cleanedReasoning(message.reasoningContent),
                 command: arguments.command.trimmingCharacters(in: .whitespacesAndNewlines),
                 explanation: arguments.explanation?.nonEmpty ?? "继续完成数据库操作",
-                context: DatabaseAgentContext(messagesJSON: contextData, toolCallID: toolCall.id)
+                context: try turn.context(messages: messages, call: toolCall)
             )
         }
         return DatabaseAgentReply(
@@ -201,19 +209,37 @@ struct DeepSeekDatabaseAgent: Sendable {
         )
     }
 
-    private func request(messages: [[String: Any]], includeTools: Bool) async throws -> DeepSeekToolResponse {
-        var body: [String: Any] = [
+    private func request(messages: [[String: Any]]) async throws -> DatabaseToolTurn {
+        if service == .grok {
+            var tool = Self.databaseTool
+            tool["type"] = "function"
+            let client = GrokResponsesClient(apiKey: apiKey, model: model, httpClient: httpClient)
+            let response = try await client.respond(input: messages, tool: tool)
+            guard response.functionCalls.count <= 1 else { throw DatabaseConnectionError.unexpectedResponse }
+            let calls = try response.functionCalls.map { item -> DatabaseToolResponse.ToolCall in
+                guard let id = item["call_id"] as? String, !id.isEmpty,
+                      let name = item["name"] as? String,
+                      let arguments = item["arguments"] as? String else {
+                    throw DatabaseConnectionError.unexpectedResponse
+                }
+                return .init(id: id, type: "function", function: .init(name: name, arguments: arguments))
+            }
+            let message = DatabaseToolResponse.Message(
+                role: "assistant", content: response.text, reasoningContent: nil, toolCalls: calls
+            )
+            return DatabaseToolTurn(message: message, grokOutput: response.output)
+        }
+
+        let body: [String: Any] = [
             "model": model,
             "messages": messages,
             "thinking": ["type": "enabled"],
             "reasoning_effort": "high",
             "max_tokens": 4_096,
-            "stream": false
+            "stream": false,
+            "tools": [["type": "function", "function": Self.databaseTool]],
+            "tool_choice": "auto"
         ]
-        if includeTools {
-            body["tools"] = [Self.databaseTool]
-            body["tool_choice"] = "auto"
-        }
         let data = try JSONSerialization.data(withJSONObject: body)
         var request = URLRequest(url: URL(string: "https://api.deepseek.com/chat/completions")!)
         request.httpMethod = "POST"
@@ -223,21 +249,13 @@ struct DeepSeekDatabaseAgent: Sendable {
         request.timeoutInterval = 90
 
         let snapshot = try await httpClient.send(request)
-        guard let responseData = snapshot.body.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(DeepSeekToolResponse.self, from: responseData) else {
-            throw DatabaseConnectionError.unexpectedResponse
+        let decoded = try? JSONDecoder().decode(DatabaseToolResponse.self, from: Data(snapshot.body.utf8))
+        if let apiError = decoded?.error {
+            throw RemoteAIError.apiError(service, snapshot.statusCode, apiError.message)
         }
-        if let apiError = decoded.error { throw DeepSeekError.apiError(snapshot.statusCode, apiError.message) }
-        guard (200...299).contains(snapshot.statusCode) else { throw DeepSeekError.httpError(snapshot.statusCode) }
-        return decoded
-    }
-
-    private static func currentModel(_ value: String) -> String {
-        switch value {
-        case "deepseek-chat", "deepseek-reasoner": "deepseek-v4-flash"
-        case "deepseek-v4-flash", "deepseek-v4-pro": value
-        default: "deepseek-v4-flash"
-        }
+        guard (200...299).contains(snapshot.statusCode) else { throw RemoteAIError.httpError(service, snapshot.statusCode) }
+        guard let message = decoded?.choices?.first?.message else { throw RemoteAIError.unexpectedResponse(service) }
+        return DatabaseToolTurn(message: message, grokOutput: nil)
     }
 
     private static func systemPrompt(kind: DatabaseKind) -> String {
@@ -260,19 +278,16 @@ struct DeepSeekDatabaseAgent: Sendable {
 
     private static var databaseTool: [String: Any] {
         [
-            "type": "function",
-            "function": [
-                "name": "execute_database_command",
-                "description": "在当前本地数据库连接中执行一条 SQL 或 Redis 命令。只允许一条命令。",
-                "parameters": [
-                    "type": "object",
-                    "properties": [
-                        "command": ["type": "string", "description": "要执行的一条完整数据库命令"],
-                        "explanation": ["type": "string", "description": "用中文简短解释命令目的和影响"]
-                    ],
-                    "required": ["command", "explanation"],
-                    "additionalProperties": false
-                ]
+            "name": "execute_database_command",
+            "description": "在当前本地数据库连接中执行一条 SQL 或 Redis 命令。只允许一条命令。",
+            "parameters": [
+                "type": "object",
+                "properties": [
+                    "command": ["type": "string", "description": "要执行的一条完整数据库命令"],
+                    "explanation": ["type": "string", "description": "用中文简短解释命令目的和影响"]
+                ],
+                "required": ["command", "explanation"],
+                "additionalProperties": false
             ]
         ]
     }

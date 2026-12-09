@@ -4,32 +4,54 @@ import SwiftUI
 struct AISettingsSection: View {
     @EnvironmentObject private var model: AppModel
     @State private var apiKey: String = ""
-    @State private var selectedModel: String = "deepseek-v4-flash"
+    @State private var selectedService = AIService.selected
+    @State private var selectedModel = AIService.selected.storedModel
     @State private var isSaving = false
     @State private var saveError: String?
-
-    private let keychain = KeychainStore()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("DeepSeek API Key")
+                Text("AI 服务")
                     .font(AppTypography.rowTitleStrong)
-                SecureField("sk-...", text: $apiKey)
+                Picker("AI 服务", selection: $selectedService) {
+                    ForEach(AIService.allCases) { service in
+                        Text(service.name).tag(service)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
+                Text("笔记问答和数据库助手使用同一服务。发送的问题及相关上下文由 \(selectedService.host) 处理。")
+                    .font(AppTypography.tertiary)
+                    .foregroundStyle(.tertiary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(selectedService.name) API Key")
+                    .font(AppTypography.rowTitleStrong)
+                SecureField("输入 API Key", text: $apiKey)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .onChange(of: apiKey) { _ in saveError = nil }
-                Text("从 DeepSeek 开放平台获取 API Key。密钥保存在本机应用中，避免每次对话重复请求钥匙串授权。")
+                Text(selectedService == .grok ? "从 Grok API 控制台获取 API Key。密钥保存在 macOS 钥匙串。" : "从 DeepSeek 开放平台获取 API Key。密钥保存在本机应用中。")
                     .font(AppTypography.tertiary)
                     .foregroundStyle(.tertiary)
+                if usesEnvironmentKey {
+                    Text("当前进程中的 \(selectedService.environmentKey) 优先。")
+                        .font(AppTypography.tertiary)
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("模型")
                     .font(AppTypography.rowTitleStrong)
                 Picker("模型", selection: $selectedModel) {
-                    Text("DeepSeek V4 Flash（推荐）").tag("deepseek-v4-flash")
-                    Text("DeepSeek V4 Pro").tag("deepseek-v4-pro")
+                    ForEach(selectedService.models, id: \.self) { model in
+                        Text(selectedService.modelName(model)).tag(model)
+                    }
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
@@ -82,29 +104,39 @@ struct AISettingsSection: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                .disabled((apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !usesEnvironmentKey) || isSaving)
                 .pointingHandCursor()
             }
         }
-        .onAppear {
-            if !ProcessInfo.processInfo.arguments.contains("--in-memory-preview") {
-                apiKey = keychain.get() ?? ""
-            }
-            let stored = UserDefaults.standard.string(forKey: "deepseek_model") ?? "deepseek-v4-flash"
-            selectedModel = ["deepseek-v4-flash", "deepseek-v4-pro"].contains(stored) ? stored : "deepseek-v4-flash"
+        .onAppear(perform: loadServiceSettings)
+        .onChange(of: selectedService) { _ in loadServiceSettings() }
+    }
+
+    private var usesEnvironmentKey: Bool {
+        selectedService.environmentAPIKey?.isEmpty == false
+    }
+
+    private func loadServiceSettings() {
+        selectedModel = selectedService.storedModel
+        saveError = nil
+        if ProcessInfo.processInfo.arguments.contains("--in-memory-preview") {
+            apiKey = ""
+        } else {
+            apiKey = KeychainStore(service: selectedService).get() ?? ""
         }
     }
 
     private func save() {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
+        guard !key.isEmpty || usesEnvironmentKey else { return }
 
         isSaving = true
         saveError = nil
 
         do {
-            try keychain.set(value: key)
-            UserDefaults.standard.set(selectedModel, forKey: "deepseek_model")
+            if !key.isEmpty { try KeychainStore(service: selectedService).set(value: key) }
+            UserDefaults.standard.set(selectedModel, forKey: selectedService.modelKey)
+            UserDefaults.standard.set(selectedService.rawValue, forKey: AIService.selectionKey)
             model.refreshAIProvider()
         } catch {
             saveError = "保存失败：\(error.localizedDescription)"

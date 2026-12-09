@@ -2,7 +2,6 @@ import Foundation
 
 struct LocalGroundedAIProvider: AIProvider {
     let name = "本地检索"
-    let requiresNetwork = false
 
     func answer(question: String, context: [NoteExcerpt]) async throws -> GroundedAnswer {
         guard !context.isEmpty else {

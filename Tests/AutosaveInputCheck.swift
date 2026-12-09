@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 struct AutosaveInputCheck {
     static func main() async throws {
+        try await GrokIntegrationCheck.run()
         let database = try WorkspaceDatabase(inMemory: true, seedIfEmpty: true)
         let model = AppModel(database: database, autosaveInterval: .milliseconds(200))
         guard let noteID = model.selectedNoteID else {

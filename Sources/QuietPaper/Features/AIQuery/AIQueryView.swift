@@ -95,8 +95,8 @@ struct AIQueryView: View {
     }
 
     private var privacyNotice: String {
-        if model.activeAIProviderRequiresNetwork {
-            return "当前使用 \(model.activeAIProviderName)。提问内容和检索到的笔记片段会发送至 api.deepseek.com 进行处理。请勿在提问中包含敏感信息。DeepSeek 的隐私政策适用于相关数据传输。"
+        if let host = model.activeAIProviderNetworkHost {
+            return "当前使用 \(model.activeAIProviderName)。提问内容和检索到的笔记片段会发送至 \(host) 进行处理。请勿在提问中包含敏感信息。"
         } else {
             return "回答只使用本地搜索命中的笔记片段，并附上可打开的来源。当前提供方不会发送数据到网络。"
         }

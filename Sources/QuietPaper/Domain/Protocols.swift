@@ -11,13 +11,13 @@ protocol NoteSearchService: Sendable {
 
 protocol AIProvider: Sendable {
     var name: String { get }
-    var requiresNetwork: Bool { get }
+    var networkHost: String? { get }
     func answer(question: String, context: [NoteExcerpt]) async throws -> GroundedAnswer
 }
 
 extension AIProvider {
     var name: String { "本地检索" }
-    var requiresNetwork: Bool { false }
+    var networkHost: String? { nil }
 }
 
 enum QuietPaperError: LocalizedError {
