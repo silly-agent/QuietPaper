@@ -73,7 +73,10 @@ swiftc \
   "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/Database/DatabaseCommandPolicy.swift" \
   "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/Keychain/KeychainStore.swift" \
   "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/AI/LocalGroundedAIProvider.swift" \
-  "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/AI/DeepSeekAIProvider.swift" \
+  "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/AI/AIService.swift" \
+  "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/AI/RemoteNoteAIProvider.swift" \
+  "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/AI/GrokResponsesClient.swift" \
+  "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/AI/DatabaseAIAgent.swift" \
   "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/Vector/EmbeddingService.swift" \
   "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/Vector/RetrievalQueryTerms.swift" \
   "$PROJECT_DIR/Sources/QuietPaper/Infrastructure/Vector/VectorSearchService.swift" \
@@ -82,10 +85,11 @@ swiftc \
   "$PROJECT_DIR/Sources/QuietPaper/Data/WorkspaceDatabase.swift" \
   "$PROJECT_DIR/Sources/QuietPaper/App/AppModel.swift" \
   "$PROJECT_DIR/Tests/AutosaveInputCheck.swift" \
+  "$PROJECT_DIR/Tests/GrokIntegrationCheck.swift" \
   -lsqlite3 \
   -framework AppKit \
   -framework Combine \
   -framework Security \
   -framework NaturalLanguage \
   -o "$AUTOSAVE_OUTPUT_PATH"
-DEEPSEEK_API_KEY="quiet-paper-test-key" "$AUTOSAVE_OUTPUT_PATH"
+DEEPSEEK_API_KEY="quiet-paper-test-key" "$AUTOSAVE_OUTPUT_PATH" -remote_ai_service deepSeek

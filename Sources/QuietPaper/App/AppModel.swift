@@ -31,7 +31,7 @@ final class AppModel: ObservableObject {
 
     private(set) var database: WorkspaceDatabase
     private(set) var attachments: AttachmentStore
-    private var aiProvider: any AIProvider
+    @Published private var aiProvider: any AIProvider
     private var autosaveTask: Task<Void, Never>?
     private let autosaveInterval: Duration
     private let saveQueue = DispatchQueue(label: "QuietPaper.NoteSave", qos: .utility)
@@ -74,25 +74,9 @@ final class AppModel: ObservableObject {
     deinit { autosaveTask?.cancel() }
 
     private static func createDefaultAIProvider() -> any AIProvider {
-        let keychain = KeychainStore()
-        if let envKey = ProcessInfo.processInfo.environment["DEEPSEEK_API_KEY"], !envKey.isEmpty {
-            let model = resolvedDeepSeekModel()
-            return DeepSeekAIProvider(apiKey: envKey, model: model)
-        }
-        if let keychainKey = keychain.get(), !keychainKey.isEmpty {
-            let model = resolvedDeepSeekModel()
-            return DeepSeekAIProvider(apiKey: keychainKey, model: model)
-        }
-        return LocalGroundedAIProvider()
-    }
-
-    private static func resolvedDeepSeekModel() -> String {
-        let stored = UserDefaults.standard.string(forKey: "deepseek_model") ?? "deepseek-v4-flash"
-        if stored == "deepseek-chat" || stored == "deepseek-reasoner" {
-            UserDefaults.standard.set("deepseek-v4-flash", forKey: "deepseek_model")
-            return "deepseek-v4-flash"
-        }
-        return ["deepseek-v4-flash", "deepseek-v4-pro"].contains(stored) ? stored : "deepseek-v4-flash"
+        let service = AIService.selected
+        guard let apiKey = service.apiKey else { return LocalGroundedAIProvider() }
+        return RemoteNoteAIProvider(service: service, apiKey: apiKey, model: service.storedModel)
     }
 
     func refreshAIProvider() {
@@ -100,7 +84,7 @@ final class AppModel: ObservableObject {
     }
 
     var activeAIProviderName: String { aiProvider.name }
-    var activeAIProviderRequiresNetwork: Bool { aiProvider.requiresNetwork }
+    var activeAIProviderNetworkHost: String? { aiProvider.networkHost }
 
     @Published var isRebuildingIndex = false
     var vectorChunkCount: Int { (try? database.chunkCount()) ?? 0 }

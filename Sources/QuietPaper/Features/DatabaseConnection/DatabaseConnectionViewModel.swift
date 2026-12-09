@@ -6,7 +6,11 @@ final class DatabaseConnectionViewModel: ObservableObject {
     @Published private(set) var status: DatabaseConnectionStatus = .disconnected
     @Published private(set) var isThinking = false
     @Published private(set) var loadingStage = ""
-    @Published var pendingCommand: PendingDatabaseCommand?
+    @Published var pendingCommand: PendingDatabaseCommand? {
+        didSet {
+            if pendingCommand == nil { pendingAgent = nil }
+        }
+    }
     @Published var availableMySQLDatabases: [String] = []
     @Published var needsMySQLDatabase = false
     @Published var errorMessage: String?
@@ -15,6 +19,7 @@ final class DatabaseConnectionViewModel: ObservableObject {
     let noteID: UUID
     private let session: DatabaseConnectionSession
     private let onSave: (String) -> Void
+    private var pendingAgent: DatabaseAIAgent?
 
     init(noteID: UUID, content: String, isAIUnreadable: Bool = false, onSave: @escaping (String) -> Void) {
         self.noteID = noteID
@@ -125,8 +130,8 @@ final class DatabaseConnectionViewModel: ObservableObject {
                 loadingStage = ""
                 return
             }
-            loadingStage = "DeepSeek V4 Flash 正在思考…"
-            let agent = try DeepSeekDatabaseAgent.configured()
+            let agent = try DatabaseAIAgent.configured()
+            loadingStage = "\(agent.service.modelName(agent.model)) 正在思考…"
             let plan = try await agent.plan(
                 question: question,
                 kind: kind,
@@ -159,6 +164,7 @@ final class DatabaseConnectionViewModel: ObservableObject {
                     agent: agent
                 )
             case .confirm(let command, let reason):
+                pendingAgent = agent
                 pendingCommand = PendingDatabaseCommand(
                     command: command,
                     explanation: "\(plan.explanation)\n\(reason)",
@@ -190,10 +196,14 @@ final class DatabaseConnectionViewModel: ObservableObject {
 
     func confirmPendingCommand() async {
         guard !isAIUnreadable, let pending = pendingCommand else { return }
+        let agent = pendingAgent
         pendingCommand = nil
+        if let agent, agent.service != AIService.selected {
+            errorMessage = "AI 服务已切换，请重新发起请求。"
+            return
+        }
         isThinking = true
         loadingStage = "已确认，正在执行数据库命令…"
-        let agent = try? DeepSeekDatabaseAgent.configured()
         await executeAndComplete(
             command: pending.command,
             explanation: pending.explanation,
@@ -227,7 +237,7 @@ final class DatabaseConnectionViewModel: ObservableObject {
         question: String,
         reasoning: String?,
         context: DatabaseAgentContext?,
-        agent: DeepSeekDatabaseAgent?,
+        agent: DatabaseAIAgent?,
         remainingToolSteps: Int = 20
     ) async {
         guard let kind = file.kind else { return }
@@ -269,6 +279,7 @@ final class DatabaseConnectionViewModel: ObservableObject {
                                 remainingToolSteps: remainingToolSteps - 1
                             )
                         case .confirm(let command, let reason):
+                            pendingAgent = agent
                             pendingCommand = PendingDatabaseCommand(
                                 command: command,
                                 explanation: "\(reply.explanation)\n\(reason)",

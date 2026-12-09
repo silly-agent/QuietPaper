@@ -80,6 +80,8 @@ WebSocket 工作台可以保存连接地址与 Headers，连接后实时查看�
 
 ![本地 AI 索引设置](docs/images/releases/1.0.31/08-ai-local-index.jpeg)
 
+源码版可在「设置 → AI」选择 **Grok** 或 **DeepSeek**，供笔记问答和数据库助手使用。选择 Grok 后，选用 Grok 4.7 或 4.6，并保存从 [Grok API 控制台](https://console.x.ai/) 获取的 API Key。Grok 密钥保存在 macOS 钥匙串。如果是从终端启动，已设置的 `XAI_API_KEY` 优先于钥匙串中的密钥。
+
 ### 数据库连接与 AI 助手
 
 数据库连接和笔记一样保存在项目目录中，支持 MySQL、PostgreSQL、Redis 和 SQLite。连接凭据只交给本地连接器，AI 不会收到密码或完整连接串。
@@ -94,7 +96,7 @@ WebSocket 工作台可以保存连接地址与 Headers，连接后实时查看�
 docker compose -f docker-compose.demo.yml up -d
 ```
 
-在应用中新建 PostgreSQL 连接，填写 `127.0.0.1:55432`，用户名和数据库名均为 `quietpaper_demo`，演示密码是 `quietpaper_demo_only`。随后可以直接问：
+在应用中新建 PostgreSQL 连接，填写 `127.0.0.1:55432`，用户名和数据库名均为 `quietpaper_demo`，演示密码是 `quietpaper_demo_only`。选好 AI 服务后，可以直接问：
 
 > 统计每个客户的订单数和有效消费金额，排除退款，按消费额从高到低取前 5 名。
 
@@ -150,7 +152,7 @@ open dist/QuietPaper-Intel.app
 - 搜索、Markdown 处理、导出和向量化在本机完成。
 - 项目或模块可标记为“AI 不可读”；标记范围内的文件不会进入 AI 向量索引或笔记问答检索，数据库 AI 助手也不可使用。普通编辑、搜索与导出不受影响。
 - HTTP 请求和数据库连接只在用户主动操作时访问目标地址。
-- DeepSeek 是可选功能。配置 API Key 后，笔记问答会发送提问及相关笔记片段；数据库助手只发送问题和经过裁剪的表结构，不发送连接密码或完整连接串。
+- Grok 和 DeepSeek 都是可选的。配置 API Key 后，笔记问答会向所选服务发送提问及相关笔记片段；数据库助手会发送提问、裁剪后的表结构、会话上下文和工具返回摘要。数据库密码和完整连接串由本地连接器处理。
 - 请求文件和数据库连接可能包含凭证。公开导出文件或提交代码前，请自行检查其中的敏感信息。
 
 ## 目录

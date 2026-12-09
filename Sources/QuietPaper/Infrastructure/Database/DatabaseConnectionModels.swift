@@ -228,7 +228,7 @@ enum DatabaseConnectionError: LocalizedError, Equatable, Sendable {
         case .notConnected: "连接已断开，请重新连接后再试"
         case .invalidCommand(let reason): reason
         case .multipleStatements: "为保证安全，一次只能执行一条命令"
-        case .missingAPIKey: "请先在 AI 设置中保存 DeepSeek API Key"
+        case .missingAPIKey: "请先在 AI 设置中配置所选服务的 API Key"
         case .unexpectedResponse: "AI 返回了无法识别的响应，请重试"
         }
     }
